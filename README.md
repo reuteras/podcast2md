@@ -1,5 +1,7 @@
 # podcast2md
 
+<img src="assets/logo.png" alt="podcast2md icon" width="96">
+
 A powerful command-line tool for transcribing podcasts into beautifully formatted Markdown files.
 
 ## Overview

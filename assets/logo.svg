@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>podcast2md</title>
+  <rect width="512" height="512" fill="#5a2a82"/>
+  <rect x="132" y="72" width="128" height="224" rx="64" fill="#ffffff"/>
+  <path d="M84 232 A112 112 0 0 0 308 232 M196 344 V424 M132 424 H260" fill="none" stroke="#d3b2f2" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M356 160 H444 M356 232 H444 M356 304 H444 M356 376 H412" fill="none" stroke="#f5b83d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
