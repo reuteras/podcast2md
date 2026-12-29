@@ -146,6 +146,18 @@ If you wish to customize the tool, you can clone the repository and modify:
 - External reference links
 - Default formatting patterns
 
+## Tests
+
+The unit tests cover the text handling (sections, paragraphs, links,
+footnotes and the Markdown output) and need no audio or network:
+
+```bash
+uv sync --locked
+uv run python -m unittest discover -s tests -v
+```
+
+Tests marked as expected failures document known bugs.
+
 ## License
 
 MIT
