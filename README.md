@@ -156,8 +156,6 @@ uv sync --locked
 uv run python -m unittest discover -s tests -v
 ```
 
-Tests marked as expected failures document known bugs.
-
 ## License
 
 MIT

@@ -10,6 +10,7 @@ import argparse
 import glob
 import re
 import shutil
+import unicodedata
 import warnings
 from urllib.parse import urlparse
 
@@ -177,6 +178,12 @@ def transcribe_audio(audio_file, model_size="base"):
     return {"segments": segment_list, "text": " ".join(s["text"] for s in segment_list)}
 
 
+SECTION_WORDS = re.compile(
+    r"\b(chapter|section|part|episode|segment|act|introduction|conclusion)\b",
+    re.IGNORECASE,
+)
+
+
 def identify_sections(segments, metadata):
     """
     Identify section breaks in the transcript based on metadata
@@ -211,20 +218,9 @@ def identify_sections(segments, metadata):
 
             # If there's a significant pause (more than 2 seconds)
             if curr_start - prev_end > 2.0:
-                # Look for section indicator phrases
+                # Look for section indicator words
                 text = segments[i]["text"].strip()
-                section_indicators = [
-                    "chapter",
-                    "section",
-                    "part",
-                    "episode",
-                    "segment",
-                    "act",
-                    "introduction",
-                    "conclusion",
-                ]
-
-                if any(indicator in text.lower() for indicator in section_indicators):
+                if SECTION_WORDS.search(text):
                     sections.append((segments[i]["start"], text))
 
     return sections
@@ -311,21 +307,30 @@ def get_existing_vault_files(vault_path):
     return [os.path.splitext(os.path.basename(f))[0] for f in md_files]
 
 
+def normalize_name(name):
+    """Lowercase a name and replace runs of punctuation and spaces with a space"""
+    name = unicodedata.normalize("NFC", name).lower()
+    return re.sub(r"[\W_]+", " ", name).strip()
+
+
 def find_best_match(term, existing_files):
     """Find the shortest matching existing file for a term"""
     if not existing_files:
         return None
 
-    # Convert term to lowercase and remove special characters
-    clean_term = re.sub(r"[^a-zA-Z0-9\s]", "", term.lower())
+    # Compare the term and the file names in the same form
+    clean_term = normalize_name(term)
+    if not clean_term:
+        return None
+    clean_files = [(file, normalize_name(file)) for file in existing_files]
 
     # Check for exact matches first (with shortest length if multiple matches)
-    exact_matches = [file for file in existing_files if file.lower() == clean_term]
+    exact_matches = [file for file, name in clean_files if name == clean_term]
     if exact_matches:
         return min(exact_matches, key=len)
 
     # Check for terms that are contained in file names (shortest match wins)
-    contained_matches = [file for file in existing_files if clean_term in file.lower()]
+    contained_matches = [file for file, name in clean_files if clean_term in name]
     if contained_matches:
         return min(contained_matches, key=len)
 
@@ -333,8 +338,8 @@ def find_best_match(term, existing_files):
     term_parts = clean_term.split()
     if len(term_parts) > 1:
         part_matches = []
-        for file in existing_files:
-            if any(part in file.lower() for part in term_parts):
+        for file, name in clean_files:
+            if any(part in name for part in term_parts):
                 part_matches.append(file)
         if part_matches:
             return min(part_matches, key=len)
@@ -342,38 +347,58 @@ def find_best_match(term, existing_files):
     return None
 
 
+def replace_once(text, rules):
+    """
+    Apply all rules in a single pass, so no rule sees the output of another
+
+    Parameters:
+    text (str): Text to process
+    rules (list): (pattern, function) tuples; the first pattern that matches
+        wins. Patterns ignore case and must not contain capturing groups.
+        The function gets the matched text and returns the replacement.
+
+    Returns:
+    str: Text with the replacements
+    """
+    combined = "|".join(f"({pattern})" for pattern, _ in rules)
+    return re.sub(
+        combined,
+        lambda match: rules[match.lastindex - 1][1](match.group(0)),
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
 def apply_text_formatting(text, apply_formatting=False):
     """Apply rich text formatting to the transcript text"""
     if not apply_formatting:
         return text
 
-    # Define patterns for various types of content to format
-    patterns = [
+    # Define rules for various types of content to format
+    rules = [
         # Format Windows executables (.exe files) as bold
-        (r"\b([a-zA-Z0-9]+\.exe)\b", r"**\1**"),
+        (r"\b[a-zA-Z0-9]+\.exe\b", lambda term: f"**{term}**"),
+        # Process names without .exe. "services" and "explorer" are left out,
+        # as they are also ordinary words.
         (
-            r"\b(smss|csrss|winlogon|lsass|services|svchost|explorer|userinit|winit|wininet|lsm)(?:\.exe)?\b",
-            r"**\1.exe**",
+            r"\b(?:smss|csrss|winlogon|lsass|svchost|userinit|winit|wininet|lsm)\b",
+            lambda term: f"**{term}.exe**",
         ),
         # Format Windows system terms and concepts as italic
         (
-            r"\b(kernel|system idle|idle process|system process|session manager subsystem|client server runtime subsystem|windows initialization|service control manager|local security authority subsystem|credential guard)\b",
-            r"*\1*",
+            r"\b(?:kernel|system idle|idle process|system process|session manager subsystem|client server runtime subsystem|windows initialization|service control manager|local security authority subsystem|credential guard)\b",
+            lambda term: f"*{term}*",
         ),
         # Format technical abbreviations as bold-italic
-        (r"\b(SMSS|CSRSS|LSASS|PID|DFIR|DLL|UI|LSM|SAM|LSAISO)\b", r"***\1***"),
+        (r"\b(?:PID|DFIR|DLL|UI|SAM|LSAISO)\b", lambda term: f"***{term}***"),
         # Format registry references
-        (r"\b(registry (key|hive)s?|HKEY_[A-Z_]+)\b", r"*\1*"),
+        (
+            r"\b(?:registry (?:key|hive)s?|HKEY_[A-Z_]+)\b",
+            lambda term: f"*{term}*",
+        ),
     ]
 
-    # Apply each pattern
-    formatted_text = text
-    for pattern, replacement in patterns:
-        formatted_text = re.sub(
-            pattern, replacement, formatted_text, flags=re.IGNORECASE
-        )
-
-    return formatted_text
+    return replace_once(text, rules)
 
 
 def add_obsidian_links(text, create_links=False, vault_files=None):
@@ -394,77 +419,45 @@ def add_obsidian_links(text, create_links=False, vault_files=None):
     # Define key terms and their destinations
     link_patterns = [
         # Core Windows processes
+        (r"\b(?:smss\.exe|session manager subsystem)\b", "Windows Process - SMSS"),
         (
-            r"\b(smss\.exe|session manager subsystem)\b",
-            "Windows Process - SMSS",
-            "Session Manager Subsystem",
-        ),
-        (
-            r"\b(csrss\.exe|client server runtime subsystem)\b",
+            r"\b(?:csrss\.exe|client server runtime subsystem)\b",
             "Windows Process - CSRSS",
-            "Client Server Runtime Subsystem",
         ),
-        (r"\b(winlogon\.exe)\b", "Windows Process - WinLogon", "WinLogon"),
+        (r"\bwinlogon\.exe\b", "Windows Process - WinLogon"),
         (
-            r"\b(lsass\.exe|local security authority subsystem service)\b",
+            r"\b(?:lsass\.exe|local security authority subsystem service)\b",
             "Windows Process - LSASS",
-            "Local Security Authority Subsystem",
         ),
         (
-            r"\b(services\.exe|service control manager)\b",
+            r"\b(?:services\.exe|service control manager)\b",
             "Windows Process - Services",
-            "Service Control Manager",
         ),
-        (
-            r"\b(svchost\.exe|service host)\b",
-            "Windows Process - SvcHost",
-            "Service Host",
-        ),
-        (r"\b(explorer\.exe)\b", "Windows Process - Explorer", "Windows Explorer"),
+        (r"\b(?:svchost\.exe|service host)\b", "Windows Process - SvcHost"),
+        (r"\bexplorer\.exe\b", "Windows Process - Explorer"),
         # DFIR concepts
         (
-            r"\b(DFIR|digital forensics|incident response)\b",
+            r"\b(?:DFIR|digital forensics|incident response)\b",
             "Digital Forensics and Incident Response",
-            "DFIR",
         ),
-        (r"\b(triage)\b", "DFIR Triage Process", "Triage"),
-        (r"\b(windows internals)\b", "Windows Internals", "Windows Internals"),
-        (r"\b(persistence)\b", "Malware Persistence Techniques", "Persistence"),
-        (r"\bmalware\b", "Malware Analysis", "Malware"),
+        (r"\btriage\b", "DFIR Triage Process"),
+        (r"\bwindows internals\b", "Windows Internals"),
+        (r"\bpersistence\b", "Malware Persistence Techniques"),
+        (r"\bmalware\b", "Malware Analysis"),
         # Registry related
-        (r"\b(registry)\b", "Windows Registry", "Registry"),
-        (r"\b(active directory)\b", "Active Directory", "Active Directory"),
-        (r"\b(SAM database)\b", "Security Accounts Manager", "SAM Database"),
+        (r"\bregistry\b", "Windows Registry"),
+        (r"\bactive directory\b", "Active Directory"),
+        (r"\bSAM database\b", "Security Accounts Manager"),
     ]
 
-    # Apply each link pattern
-    linked_text = text
-    for pattern, default_page, display_text in link_patterns:
+    def link_to(default_page):
+        # Link to a matching file in the vault, if there is one
+        page = find_best_match(default_page, vault_files) or default_page
+        return lambda term: f"[[{page}|{term}]]"
 
-        def replace_with_link(
-            match, default_page=default_page, display_text=display_text
-        ):
-            # If we have vault files, try to find a matching file
-            if vault_files:
-                best_match = find_best_match(default_page, vault_files)
-                if best_match:
-                    page_name = best_match
-                else:
-                    page_name = default_page
-            else:
-                page_name = default_page
-
-            # Use the original matched text as display_text if it's the same term
-            if match.group(0).lower() == display_text.lower():
-                return f"[[{page_name}|{match.group(0)}]]"
-            else:
-                return f"[[{page_name}|{match.group(0)}]]"
-
-        linked_text = re.sub(
-            pattern, replace_with_link, linked_text, flags=re.IGNORECASE
-        )
-
-    return linked_text
+    return replace_once(
+        text, [(pattern, link_to(page)) for pattern, page in link_patterns]
+    )
 
 
 def add_external_references(text, create_refs=False, footnote_map=None):
@@ -572,10 +565,16 @@ def post_process_transcript(
     create_links=False,
     create_refs=False,
     vault_files=None,
+    footnote_map=None,
 ):
-    """Apply post-processing to transcript paragraphs"""
+    """
+    Apply post-processing to transcript paragraphs
+
+    Pass the returned footnote map to the next call to keep the footnote
+    numbers unique in a document with several sections.
+    """
     processed_paragraphs = []
-    footnote_map = {}
+    footnote_map = footnote_map or {}
 
     for paragraph in paragraphs:
         # Apply formatting (bold, italic) if requested
@@ -647,10 +646,9 @@ def save_transcript_markdown(
         # If no sections, format entire transcript
         paragraphs = format_paragraphs(segments)
         # Apply post-processing
-        paragraphs, footnotes = post_process_transcript(
+        paragraphs, all_footnotes = post_process_transcript(
             paragraphs, apply_formatting, create_links, create_refs, vault_files
         )
-        all_footnotes.update(footnotes)
         section_content = [("Transcript", paragraphs)]
     else:
         # If sections exist, format each section separately
@@ -673,14 +671,14 @@ def save_transcript_markdown(
                     if current_section_segments:
                         section_paragraphs = format_paragraphs(current_section_segments)
                         # Apply post-processing
-                        section_paragraphs, footnotes = post_process_transcript(
+                        section_paragraphs, all_footnotes = post_process_transcript(
                             section_paragraphs,
                             apply_formatting,
                             create_links,
                             create_refs,
                             vault_files,
+                            all_footnotes,
                         )
-                        all_footnotes.update(footnotes)
                         section_content.append(
                             (current_section_name, section_paragraphs)
                         )
@@ -698,14 +696,14 @@ def save_transcript_markdown(
         if current_section_segments:
             section_paragraphs = format_paragraphs(current_section_segments)
             # Apply post-processing
-            section_paragraphs, footnotes = post_process_transcript(
+            section_paragraphs, all_footnotes = post_process_transcript(
                 section_paragraphs,
                 apply_formatting,
                 create_links,
                 create_refs,
                 vault_files,
+                all_footnotes,
             )
-            all_footnotes.update(footnotes)
             section_content.append((current_section_name, section_paragraphs))
 
     # Prepare footnotes for writing
