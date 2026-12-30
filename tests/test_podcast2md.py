@@ -123,9 +123,8 @@ class TestIdentifySections(unittest.TestCase):
         segments = [*filler(9), seg(20, 21, "Chapter two begins.")]
         self.assertEqual(p.identify_sections(segments, {}), [])
 
-    @unittest.expectedFailure
     def test_section_words_match_whole_words_only(self):
-        """Bug: "act" matches "Actually" and "part" matches "particular"."""
+        """No match for "act" in "Actually" or "part" in "particular"."""
         segments = [*filler(11), seg(20, 21, "Actually, that's a particular case.")]
         self.assertEqual(p.identify_sections(segments, {}), [])
 
@@ -174,13 +173,16 @@ class TestFindBestMatch(unittest.TestCase):
     def test_no_match(self):
         self.assertIsNone(p.find_best_match("Triage", ["Registry"]))
 
-    @unittest.expectedFailure
     def test_exact_match_with_punctuation(self):
-        """Bug: "-" is stripped from the term but not from the file names."""
         files = ["SMSS", "Windows Process - SMSS notes", "Windows Process - SMSS"]
         self.assertEqual(
             p.find_best_match("Windows Process - SMSS", files), "Windows Process - SMSS"
         )
+
+    def test_letters_outside_ascii_are_kept(self):
+        self.assertEqual(p.find_best_match("Åtgärd", ["Ätgörd", "åtgärd"]), "åtgärd")
+        # macOS can return file names with combining characters.
+        self.assertEqual(p.find_best_match("Övik", ["O\u0308vik"]), "O\u0308vik")
 
 
 class TestTextFormatting(unittest.TestCase):
@@ -193,10 +195,24 @@ class TestTextFormatting(unittest.TestCase):
             "The *kernel* and the *registry key*.",
         )
 
-    @unittest.expectedFailure
     def test_formatting_is_applied_once(self):
-        """Bug: several patterns match the same word and the markup stacks."""
-        self.assertEqual(p.apply_text_formatting("smss.exe", True), "**smss.exe**")
+        """Several patterns match the same word; the markup must not stack."""
+        for text, expected in {
+            "smss.exe": "**smss.exe**",
+            "smss": "**smss.exe**",
+            "LSASS": "**LSASS.exe**",
+            "a DLL": "a ***DLL***",
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(p.apply_text_formatting(text, True), expected)
+
+    def test_ordinary_words_are_left_alone(self):
+        text = "The company offers services to every explorer."
+        self.assertEqual(p.apply_text_formatting(text, True), text)
+        self.assertEqual(
+            p.apply_text_formatting("services.exe and explorer.exe", True),
+            "**services.exe** and **explorer.exe**",
+        )
 
 
 class TestObsidianLinks(unittest.TestCase):
@@ -215,9 +231,8 @@ class TestObsidianLinks(unittest.TestCase):
             "Do [[Triage|triage]].",
         )
 
-    @unittest.expectedFailure
     def test_links_are_not_nested(self):
-        """Bug: later patterns match the page names inside earlier links."""
+        """The page name in a link can contain other terms."""
         self.assertEqual(
             p.add_obsidian_links("Persistence", True),
             "[[Malware Persistence Techniques|Persistence]]",
@@ -341,17 +356,23 @@ class TestSaveTranscriptMarkdown(unittest.TestCase):
             )
         )
 
-    @unittest.expectedFailure
     def test_footnote_numbers_unique_across_sections(self):
-        """Bug: each section restarts at [^1], so two footnotes share a number."""
         metadata = {
             "chapters": [{"start": 0, "title": "One"}, {"start": 1, "title": "Two"}]
         }
         segments = [seg(0, 1, "Windows."), seg(1, 2, "The registry.")]
         text = self.save(segments, metadata=metadata, create_refs=True)
         numbers = re.findall(r"^\[\^(\d+)\]:", text, re.MULTILINE)
-        self.assertEqual(len(numbers), 2)
-        self.assertEqual(len(set(numbers)), 2)
+        self.assertEqual(numbers, ["1", "2"])
+
+    def test_repeated_term_reuses_its_footnote(self):
+        metadata = {
+            "chapters": [{"start": 0, "title": "One"}, {"start": 1, "title": "Two"}]
+        }
+        segments = [seg(0, 1, "Windows."), seg(1, 2, "Autopsy and Windows.")]
+        text = self.save(segments, metadata=metadata, create_refs=True)
+        self.assertIn("Autopsy[^2] and Windows[^1].", text)
+        self.assertEqual(text.count("[^1]: "), 1)
 
 
 if __name__ == "__main__":
