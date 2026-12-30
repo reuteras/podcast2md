@@ -617,6 +617,17 @@ def save_transcript_markdown(
     images_dir = os.path.join(output_dir, "images")
     os.makedirs(images_dir, exist_ok=True)
 
+    # extract_metadata saves the cover next to the audio file; the link in the
+    # markdown is relative to the output file
+    if metadata and metadata.get("cover_image"):
+        audio_dir = os.path.dirname(os.path.abspath(audio_file))
+        cover_src = os.path.join(audio_dir, metadata["cover_image"])
+        cover_dst = os.path.join(images_dir, os.path.basename(cover_src))
+        if os.path.isfile(cover_src) and os.path.realpath(
+            cover_src
+        ) != os.path.realpath(cover_dst):
+            shutil.move(cover_src, cover_dst)
+
     # Get existing vault files if vault path is provided
     vault_files = get_existing_vault_files(vault_path) if vault_path else None
     if vault_files:
@@ -790,39 +801,6 @@ def save_transcript_markdown(
             # Sort by footnote number
             for number, url in sorted(footnote_references):
                 f.write(f"[^{number}]: {url}\n")
-
-    # Move any remaining images to the images directory and update references
-    for file in os.listdir(output_dir):
-        if (
-            file.endswith((".jpg", ".jpeg", ".png", ".gif"))
-            and file != "images"
-            and os.path.isfile(os.path.join(output_dir, file))
-        ):
-            src_path = os.path.join(output_dir, file)
-            dst_path = os.path.join(images_dir, file)
-
-            # Move the file
-            shutil.move(src_path, dst_path)
-
-            # Update image references in the markdown file
-            with open(output_file, "r") as f:
-                content = f.read()
-
-            # Replace direct file references with references to images directory
-            updated_content = re.sub(
-                r"!\[([^\]]*)\]\(([^)]+)\)",
-                lambda m, file=file: (
-                    f"![{m.group(1)}](images/{os.path.basename(m.group(2))})"
-                    if os.path.basename(m.group(2)) == file
-                    else m.group(0)
-                ),
-                content,
-            )
-
-            with open(output_file, "w") as f:
-                f.write(updated_content)
-
-            print(f"Moved image {file} to images directory and updated references")
 
     print(f"Markdown transcript saved to {output_file}")
     return output_file

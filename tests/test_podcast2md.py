@@ -1,5 +1,6 @@
 """Unit tests for the text handling in podcast2md (no audio, no network)."""
 
+import contextlib
 import os
 import re
 import tempfile
@@ -277,6 +278,42 @@ class TestSaveTranscriptMarkdown(unittest.TestCase):
         text = self.save([seg(0, 1, "Hello."), seg(1, 2, "Bye.")])
         self.assertEqual(text, "# Podcast Transcript\n\n## Content\n\nHello. Bye.\n\n")
         self.assertTrue(os.path.isdir(os.path.join(self.tmp.name, "images")))
+
+    def test_other_images_are_left_alone(self):
+        image = Path(self.tmp.name, "holiday.jpg")
+        image.touch()
+        self.save([seg(0, 1, "Hello.")])
+        self.assertTrue(image.is_file())
+        self.assertEqual(os.listdir(Path(self.tmp.name, "images")), [])
+
+    def test_output_filename_without_folder(self):
+        with contextlib.chdir(self.tmp.name):
+            path = p.save_transcript_markdown(
+                {"segments": [seg(0, 1, "Hello.")]}, "/x/a.mp3", output_path="ep.md"
+            )
+            self.assertEqual(path, "ep.md")
+        self.assertIn("Hello.", Path(self.tmp.name, "ep.md").read_text("utf-8"))
+
+    def cover(self, audio_dir):
+        """Save a transcript for audio_dir/a.mp3, which has a cover image."""
+        name = os.path.join("images", "a_cover.jpg")
+        Path(audio_dir, "images").mkdir(parents=True)
+        Path(audio_dir, name).write_bytes(b"cover")
+        p.save_transcript_markdown(
+            {"segments": [seg(0, 1, "Hello.")]},
+            os.path.join(audio_dir, "a.mp3"),
+            {"cover_image": name},
+            self.out,
+        )
+        text = Path(self.out + ".md").read_text("utf-8")
+        self.assertIn(f"![Podcast Cover]({name})", text)
+        self.assertEqual(Path(self.tmp.name, name).read_bytes(), b"cover")
+
+    def test_cover_follows_the_output_file(self):
+        self.cover(os.path.join(self.tmp.name, "audio"))
+
+    def test_cover_next_to_the_output_file_is_kept(self):
+        self.cover(self.tmp.name)
 
     def test_metadata_and_sections(self):
         metadata = {
